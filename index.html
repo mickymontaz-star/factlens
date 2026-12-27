@@ -92,8 +92,8 @@ $("go").onclick=async()=>{
   const done=[];
   for(let i=0;i<claims.length;i++){
    const c=claims[i];st.textContent=`Checking ${i+1} of ${claims.length}...`;
-   let srcs=[];try{srcs=await search(k,c.query||c.claim)}catch(e){}
-   let v={verdict:"unverifiable",why:"No usable sources were found."};
+   let srcs=[],serr="";try{srcs=await search(k,c.query||c.claim)}catch(e){serr=e.message||String(e)}
+   let v={verdict:"unverifiable",why:serr?("The source search failed: "+serr+". Run it again to retry this claim."):"The search returned no usable sources."};
    if(srcs.length){try{
     const j=parseJSON(await chat(k,'You are a careful fact-checker. Judge the claim ONLY from the sources given. Reply ONLY with JSON: {"verdict":"true|false|mixed|unverifiable","why":"one or two plain sentences","use":[1-based numbers of the sources you relied on]}. If the sources do not settle it, say unverifiable.',"CLAIM: "+c.claim+"\n\nSOURCES:\n"+srcs.map((s,n)=>`[${n+1}] ${s.title}\n${s.text}`).join("\n---\n"),400));
     const ok=["true","false","mixed","unverifiable"];v={verdict:ok.includes(j.verdict)?j.verdict:"unverifiable",why:String(j.why||""),use:j.use}
