@@ -1,0 +1,107 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FactLens</title>
+<meta name="description" content="Check the claims in a video or podcast. Each verdict comes with its sources.">
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--tx:#e8eaf0;--mut:#8b93a5;--acc:#6ee7b7;--ok:#34d399;--bad:#f87171;--mix:#fbbf24;--unk:#94a3b8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:28px;margin:8px 0 2px}h1 span{color:var(--acc)}.sub{color:var(--mut);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;font-size:13px;color:var(--mut);margin:0 0 6px}
+textarea,input[type=file]{width:100%;background:#0f1115;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+textarea{min-height:130px;resize:vertical}
+button{background:var(--acc);color:#04130c;border:0;border-radius:10px;padding:11px 18px;font:600 15px system-ui;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}button.alt{background:transparent;color:var(--tx);border:1px solid var(--line)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.small{font-size:13px;color:var(--mut)}.err{color:var(--bad);min-height:20px;margin-top:8px}
+.claim{border-left:4px solid var(--unk);padding:2px 0 2px 12px;margin:14px 0}
+.claim.true{border-color:var(--ok)}.claim.false{border-color:var(--bad)}.claim.mixed{border-color:var(--mix)}
+.v{display:inline-block;font:700 12px system-ui;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:99px;background:#222836}
+.true .v{color:var(--ok)}.false .v{color:var(--bad)}.mixed .v{color:var(--mix)}.unverifiable .v{color:var(--unk)}
+.q{font-weight:600;margin:6px 0 4px}.why{color:#c9cedb;margin:0 0 6px}
+.src a{color:var(--acc);font-size:13px;word-break:break-all;display:block}
+.score{display:flex;gap:14px;flex-wrap:wrap}.score b{font-size:22px;display:block}
+.bar{font-size:13px;color:var(--mut)}[hidden]{display:none!important}
+</style>
+<script defer src="https://cdn.jsdelivr.net/npm/@pollinations/ui@0.1.0-alpha.20/dist/connect.js"></script>
+</head><body><main>
+<h1>Fact<span>Lens</span></h1>
+<p class="sub">Drop in a video, a podcast clip or a transcript. FactLens finds the claims worth checking and shows a verdict for each, with its sources.</p>
+
+<div class="card">
+<polli-connect expiry="7" label="Connect your Pollinations account"></polli-connect>
+<p class="small">Sign in to use your own Pollinations balance. No key is pasted or stored. The default models run on quest credit.</p>
+</div>
+
+<div class="card">
+<label for="file">Audio or video clip (speech is transcribed in your browser session, nothing is stored)</label>
+<input id="file" type="file" accept="audio/*,video/*">
+<label for="txt" style="margin-top:12px">Or paste a transcript</label>
+<textarea id="txt" placeholder="Paste what was said, for example: 'The Great Wall of China is the only man-made object visible from space. Humans only use 10% of their brains.'"></textarea>
+<div class="row"><button id="go">Check the claims</button><button class="alt" id="reset">Clear</button><span class="small" id="status"></span></div>
+<div class="err" id="err"></div>
+</div>
+
+<div id="out" hidden>
+<div class="card"><div class="score" id="score"></div><p class="bar" id="note"></p></div>
+<div id="claims"></div>
+</div>
+
+<p class="small" style="text-align:center;margin:26px 0"><a href="https://pollinations.ai/?ref=badge"><img alt="Made with pollinations.ai" height="28" src="https://raw.githubusercontent.com/pollinations/pollinations/main/packages/ui/src/brand/badge-made-with.svg"></a><br>Verdicts are AI-generated from web sources. Open the links and judge for yourself.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const API="https://gen.pollinations.ai",TEXT="x-ai/grok-4.7",STT="openai/whisper-large-v3",MAXCLAIMS=6;
+const key=()=>{const pc=document.querySelector("polli-connect");return((pc&&pc.apiKey)||"").trim()};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const safeUrl=u=>/^https?:\/\//i.test(u)?u:"#";
+const parseJSON=t=>{const m=t.match(/\{[\s\S]*\}|\[[\s\S]*\]/);if(!m)throw new Error("Model did not return JSON");return JSON.parse(m[0])};
+async function chat(k,system,user,max=900){
+ const r=await fetch(API+"/v1/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+k},body:JSON.stringify({model:TEXT,max_tokens:max,messages:[{role:"system",content:system},{role:"user",content:user}]})});
+ const d=await r.json();if(!r.ok||d.error)throw new Error((d.error&&(d.error.message||d.error))||("HTTP "+r.status));
+ return d.choices[0].message.content}
+async function transcribe(k,file){
+ const fd=new FormData();fd.append("model",STT);fd.append("file",file);
+ const r=await fetch(API+"/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+k},body:fd});
+ const d=await r.json();if(!r.ok||d.error)throw new Error((d.error&&(d.error.message||d.error))||("Transcription failed ("+r.status+")"));return d.text||""}
+async function search(k,q){
+ const r=await fetch(API+"/mcp/exa",{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json, text/event-stream",Authorization:"Bearer "+k},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"web_search_exa",arguments:{query:q,numResults:4}}})});
+ const t=await r.text();const line=t.split("\n").find(l=>l.startsWith("data:"));if(!line)throw new Error("Search returned nothing");
+ const d=JSON.parse(line.slice(5));if(d.error)throw new Error(d.error.message||"Search error");
+ const txt=((d.result||{}).content||[{}])[0].text||"";
+ const out=[];for(const b of txt.split(/\n(?=Title: )/)){const u=(b.match(/URL:\s*(\S+)/)||[])[1],ti=(b.match(/Title:\s*(.+)/)||[])[1];if(u)out.push({url:u,title:(ti||u).trim(),text:b.slice(0,900)})}
+ return out}
+function paint(items){
+ $("claims").innerHTML=items.map(c=>`<div class="claim ${esc(c.verdict)}"><span class="v">${esc(c.verdict)}</span><div class="q">"${esc(c.claim)}"</div><p class="why">${esc(c.why)}</p><div class="src">${c.sources.map(s=>`<a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("")||'<span class="small">No usable source found</span>'}</div></div>`).join("");
+ const n=v=>items.filter(x=>x.verdict===v).length;
+ $("score").innerHTML=`<div><b>${items.length}</b><span class="small">claims checked</span></div><div><b style="color:var(--ok)">${n("true")}</b><span class="small">true</span></div><div><b style="color:var(--bad)">${n("false")}</b><span class="small">false</span></div><div><b style="color:var(--mix)">${n("mixed")}</b><span class="small">mixed</span></div><div><b style="color:var(--unk)">${n("unverifiable")}</b><span class="small">unverifiable</span></div>`;
+ $("note").textContent="Verdicts come from an AI reading the linked pages. They can be wrong. Check the sources.";$("out").hidden=false}
+$("go").onclick=async()=>{
+ const k=key(),err=$("err"),st=$("status");err.textContent="";
+ if(!k){err.textContent="Connect your Pollinations account first.";return}
+ const f=$("file").files[0];let text=$("txt").value.trim();
+ if(!f&&!text){err.textContent="Add a clip or paste a transcript.";return}
+ $("go").disabled=true;$("out").hidden=true;
+ try{
+  if(f){if(f.size>20*1024*1024)throw new Error("Clip is over 20 MB. Use a shorter clip.");st.textContent="Transcribing...";text=await transcribe(k,f);$("txt").value=text}
+  if(!text.trim())throw new Error("No speech found.");
+  st.textContent="Finding claims...";
+  const raw=await chat(k,'You extract checkable factual claims from a transcript. Skip opinions, predictions and jokes. Reply ONLY with JSON: {"claims":[{"claim":"short standalone sentence","query":"web search query to verify it"}]}. Maximum '+MAXCLAIMS+' claims, the most important and most doubtful first.',text.slice(0,9000),600);
+  const claims=(parseJSON(raw).claims||[]).slice(0,MAXCLAIMS);
+  if(!claims.length)throw new Error("No checkable factual claims found in this text.");
+  const done=[];
+  for(let i=0;i<claims.length;i++){
+   const c=claims[i];st.textContent=`Checking ${i+1} of ${claims.length}...`;
+   let srcs=[];try{srcs=await search(k,c.query||c.claim)}catch(e){}
+   let v={verdict:"unverifiable",why:"No usable sources were found."};
+   if(srcs.length){try{
+    const j=parseJSON(await chat(k,'You are a careful fact-checker. Judge the claim ONLY from the sources given. Reply ONLY with JSON: {"verdict":"true|false|mixed|unverifiable","why":"one or two plain sentences","use":[1-based numbers of the sources you relied on]}. If the sources do not settle it, say unverifiable.',"CLAIM: "+c.claim+"\n\nSOURCES:\n"+srcs.map((s,n)=>`[${n+1}] ${s.title}\n${s.text}`).join("\n---\n"),400));
+    const ok=["true","false","mixed","unverifiable"];v={verdict:ok.includes(j.verdict)?j.verdict:"unverifiable",why:String(j.why||""),use:j.use}
+   }catch(e){v.why="Could not read the sources for this one."}}
+   const used=(v.use&&v.use.length?v.use.map(n=>srcs[n-1]).filter(Boolean):srcs.slice(0,2));
+   done.push({claim:c.claim,verdict:v.verdict,why:v.why,sources:used});paint(done)}
+  st.textContent="Done."
+ }catch(e){err.textContent=e.message||String(e);st.textContent=""}
+ $("go").disabled=false};
+$("reset").onclick=()=>{$("txt").value="";$("file").value="";$("out").hidden=true;$("err").textContent="";$("status").textContent=""};
+</script></body></html>
